@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+/.dotnet/
+/.dotnet-sdk.zip
+/artifacts/
+/.vs/
+*.user

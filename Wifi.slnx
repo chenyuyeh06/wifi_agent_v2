@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Wifi.Core/Wifi.Core.csproj" />
+  <Project Path="src/Wifi.Windows/Wifi.Windows.csproj" />
+  <Project Path="tests/Wifi.Tests/Wifi.Tests.csproj" />
+</Solution>
