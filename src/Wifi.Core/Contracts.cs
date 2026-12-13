@@ -35,7 +35,7 @@ public sealed record Status(WifiIdentity? Network, InternetState Internet, Stage
 public sealed record HistoryEntry(DateTimeOffset Time, string Ssid, string Method, ResultCode Result, int ElapsedMs);
 public sealed record LearnedAccessPoint(string Provider, string StoreId, string SsidHex, string Bssid, DateTimeOffset At);
 public sealed record PortalSecret(string Account, string Password);
-public sealed record Store(string Id, string Name, string SsidHex, string[] Bssids);
+public sealed record Store(string Id, string Name, string SsidHex, string[] Bssids, double? Lat = null, double? Lng = null);
 public sealed record StoreCatalog(string Provider, long Version, DateTimeOffset Expires, Store[] Stores);
 public sealed record JoinSelection(string Provider, string StoreId, WifiIdentity Target);
 public sealed record StorePrompt(string Provider, string DisplayName, WifiIdentity Target, Store[] Candidates);

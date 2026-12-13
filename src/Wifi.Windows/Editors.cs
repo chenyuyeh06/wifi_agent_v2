@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Windows.Devices.Geolocation;
 using Wifi.Core;
 using static Wifi.Windows.Dashboard;
 
@@ -267,18 +268,29 @@ internal sealed class CatalogEditor : Form
 
 internal sealed class StorePicker : Form
 {
-    private readonly Store[] allStores;
-    private readonly TextBox search = new() { Width = 380, PlaceholderText = "輸入門市名稱關鍵字（例如：竹北、信義）" };
-    private readonly ListBox list = new() { Width = 380, Height = 220 };
+    private sealed record StoreRow(Store Store, double? DistanceMeters)
+    {
+        public override string ToString() => DistanceMeters switch
+        {
+            null => Store.Name,
+            < 1000 => $"{Store.Name}（約 {Math.Round(DistanceMeters.Value):0} 公尺）",
+            _ => $"{Store.Name}（約 {DistanceMeters.Value / 1000.0:0.0} 公里）"
+        };
+    }
+
+    private List<StoreRow> rows;
+    private readonly Label locationHint = new() { ForeColor = Color.DimGray, AutoSize = true, Text = "正在取得目前位置以排序附近門市..." };
+    private readonly TextBox search = new() { Width = 390, PlaceholderText = "輸入門市名稱關鍵字（例如：中和、景安）" };
+    private readonly ListBox list = new() { Width = 390, Height = 220 };
     public Store? SelectedStore { get; private set; }
 
     public StorePicker(StorePrompt prompt)
     {
-        allStores = prompt.Candidates.OrderBy(s => s.Name).ToArray();
+        rows = prompt.Candidates.OrderBy(s => s.Name).Select(s => new StoreRow(s, null)).ToList();
         Font = new Font("Microsoft JhengHei UI", 9.5f);
         Text = $"選擇 {prompt.DisplayName} 門市";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(440, 390);
+        ClientSize = new Size(450, 420);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
 
@@ -294,19 +306,64 @@ internal sealed class StorePicker : Form
 
         search.TextChanged += (_, _) => FilterStores();
         list.DoubleClick += (_, _) => ConfirmSelection();
-        list.DisplayMember = nameof(Store.Name);
         FilterStores();
 
-        Controls.Add(Stack(title, search, list, Toolbar(connect, cancel)));
+        Controls.Add(Stack(title, locationHint, search, list, Toolbar(connect, cancel)));
+        Shown += async (_, _) => await SortByLocationAsync(prompt.Candidates);
+    }
+
+    private async Task SortByLocationAsync(Store[] candidates)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var access = await Geolocator.RequestAccessAsync().AsTask(cts.Token);
+            if (access != GeolocationAccessStatus.Allowed)
+            {
+                if (!IsDisposed) locationHint.Text = "未取得定位權限，目前依門市名稱排序。";
+                return;
+            }
+            var locator = new Geolocator { DesiredAccuracy = PositionAccuracy.Default };
+            var pos = await locator.GetGeopositionAsync(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(3)).AsTask(cts.Token);
+            var lat = pos.Coordinate.Point.Position.Latitude;
+            var lng = pos.Coordinate.Point.Position.Longitude;
+
+            rows = candidates
+                .Select(s => new StoreRow(s, s.Lat is { } sLat && s.Lng is { } sLng ? DistanceMeters(lat, lng, sLat, sLng) : null))
+                .OrderBy(r => r.DistanceMeters ?? double.MaxValue)
+                .ThenBy(r => r.Store.Name)
+                .ToList();
+
+            if (!IsDisposed)
+            {
+                locationHint.Text = "已依目前所在位置由近到遠排序：";
+                FilterStores();
+            }
+        }
+        catch
+        {
+            if (!IsDisposed) locationHint.Text = "暫時無法取得座標，目前依門市名稱排序。";
+        }
+    }
+
+    private static double DistanceMeters(double lat1, double lng1, double lat2, double lng2)
+    {
+        const double R = 6371000.0;
+        var dLat = (lat2 - lat1) * Math.PI / 180.0;
+        var dLng = (lng2 - lng1) * Math.PI / 180.0;
+        var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
+                Math.Cos(lat1 * Math.PI / 180.0) * Math.Cos(lat2 * Math.PI / 180.0) *
+                Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
+        return R * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
     }
 
     private void FilterStores()
     {
         var keyword = search.Text.Trim();
         list.Items.Clear();
-        foreach (var item in allStores)
+        foreach (var item in rows)
         {
-            if (string.IsNullOrEmpty(keyword) || item.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(keyword) || item.Store.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 list.Items.Add(item);
         }
         if (list.Items.Count > 0) list.SelectedIndex = 0;
@@ -314,8 +371,8 @@ internal sealed class StorePicker : Form
 
     private void ConfirmSelection()
     {
-        if (list.SelectedItem is not Store chosen) return;
-        SelectedStore = chosen;
+        if (list.SelectedItem is not StoreRow chosen) return;
+        SelectedStore = chosen.Store;
         DialogResult = DialogResult.OK;
     }
 }

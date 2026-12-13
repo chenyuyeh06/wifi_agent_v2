@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Net;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -100,6 +101,7 @@ internal sealed class Dashboard : Form
             Toolbar(
                 PrimaryButton("匯入／更新目錄", ImportCatalog),
                 Button("批次匯入 CSV", async (_, _) => await ImportCsvAsync()),
+                Button("依定位搜尋門市", (_, _) => SearchStoresByLocation()),
                 Button("設定門市密碼", (_, _) => EditStoreKey()),
                 Button("連線至所選門市", (_, _) => JoinStore()))))));
 
@@ -321,12 +323,53 @@ internal sealed class Dashboard : Form
         else Launch("ms-settings:network-wifi");
     }
 
+    private void SearchStoresByLocation()
+    {
+        var catalog = store.Snapshot().Catalogs.FirstOrDefault(c => c.Provider == "louisa");
+        if (catalog is null || catalog.Stores.Length == 0)
+        {
+            Inform("請先匯入門市清單或批次匯入 CSV。");
+            return;
+        }
+        var prompt = new StorePrompt("louisa", "Louisa Coffee",
+            new WifiIdentity(WifiIdentity.EncodeSsid("LouisaCoffee"), null, ""), catalog.Stores);
+        using var picker = new StorePicker(prompt);
+        if (picker.ShowDialog(this) != DialogResult.OK || picker.SelectedStore is not { } chosen) return;
+        foreach (ListViewItem item in stores.Items)
+        {
+            if (item.Tag is ValueTuple<string, string> pair && pair == ("louisa", chosen.Id))
+            {
+                item.Selected = true;
+                item.EnsureVisible();
+                break;
+            }
+        }
+        if (enableProviders.Checked && monitor?.Current.Network is null)
+            monitor?.Join("louisa", chosen.Id);
+    }
+
     private void ImportCatalog(object? sender, EventArgs args)
     {
         using var dialog = new CatalogEditor(providers, store);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         monitor?.Reconfigure();
         RefreshData();
+    }
+
+    private static double? TryParseCoord(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var text = WebUtility.HtmlDecode(raw.Trim());
+        if (double.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var val))
+            return val;
+        var m = Regex.Match(text, @"(\d+)[°\s]+(\d+)['\s]+([\d.]+)[\x22\s]*([NSEW])", RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        var deg = double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var min = double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var sec = double.Parse(m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var res = deg + min / 60.0 + sec / 3600.0;
+        if (m.Groups[4].Value.ToUpperInvariant() is "S" or "W") res = -res;
+        return res;
     }
 
     private static List<string> ParseCsvRow(string line)
@@ -361,10 +404,10 @@ internal sealed class Dashboard : Form
         try
         {
             var lines = await File.ReadAllLinesAsync(picker.FileName, Encoding.UTF8);
-            var parsed = new List<(string Id, string Name, string Password)>();
+            var parsed = new List<(string Id, string Name, string Password, double? Lat, double? Lng)>();
             var skipped = 0;
             var index = 0;
-            int nameCol = 0, phoneCol = 1, idCol = -1;
+            int nameCol = 0, phoneCol = 1, idCol = -1, latCol = -1, lngCol = -1;
             foreach (var raw in lines)
             {
                 if (string.IsNullOrWhiteSpace(raw)) continue;
@@ -375,6 +418,8 @@ internal sealed class Dashboard : Form
                     nameCol = Math.Max(0, cols.IndexOf("門市名稱"));
                     phoneCol = cols.IndexOf("電話") is >= 0 and var p ? p : 1;
                     idCol = cols.IndexOf("Id");
+                    latCol = cols.IndexOf("緯度");
+                    lngCol = cols.IndexOf("經度");
                     index++;
                     continue;
                 }
@@ -387,13 +432,16 @@ internal sealed class Dashboard : Form
                 var id = idCol >= 0 && idCol < cols.Count && !string.IsNullOrWhiteSpace(cols[idCol])
                     ? cols[idCol] : $"louisa_{parsed.Count + 1:D4}";
                 if (string.IsNullOrWhiteSpace(name) || !NetworkValidation.IsWpa2Passphrase(pwd)) { skipped++; continue; }
-                parsed.Add((id, name, pwd));
+                var lat = latCol >= 0 && latCol < cols.Count ? TryParseCoord(cols[latCol]) : null;
+                var lng = lngCol >= 0 && lngCol < cols.Count ? TryParseCoord(cols[lngCol]) : null;
+                if (lat is null or 0 || lng is null or 0) { lat = null; lng = null; }
+                parsed.Add((id, name, pwd, lat, lng));
             }
             if (parsed.Count == 0)
                 throw new ArgumentException("CSV 檔案中沒有可匯入的有效門市資料。");
 
             var ssidHex = WifiIdentity.EncodeSsid("LouisaCoffee");
-            var storesList = parsed.Select(x => new Store(x.Id, x.Name, ssidHex, [])).ToArray();
+            var storesList = parsed.Select(x => new Store(x.Id, x.Name, ssidHex, [], x.Lat, x.Lng)).ToArray();
             var existing = store.Snapshot().Catalogs.SingleOrDefault(c => c.Provider == "louisa");
             var version = (existing?.Version ?? 0) + 1;
             var catalog = new StoreCatalog("louisa", version, DateTimeOffset.UtcNow.AddYears(5), storesList);
