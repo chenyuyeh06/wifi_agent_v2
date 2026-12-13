@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using Wifi.Core;
 using WifiMonitor = Wifi.Core.Monitor;
@@ -94,9 +96,10 @@ internal sealed class Dashboard : Form
 
         tabs.TabPages.Add(Tab("合作門市", WithToolbar(stores, Stack(
             enableProviders,
-            new Label { Text = "步驟：1. 匯入合作門市清單 → 2. 選取門市設定密碼 → 3. 到店後由程式自動或點選連線。", ForeColor = Color.DimGray, AutoSize = true },
+            new Label { Text = "步驟：1. 匯入合作門市清單（或批次匯入 CSV）→ 2. 到店後由程式自動或點選連線。", ForeColor = Color.DimGray, AutoSize = true },
             Toolbar(
                 PrimaryButton("匯入／更新目錄", ImportCatalog),
+                Button("批次匯入 CSV", async (_, _) => await ImportCsvAsync()),
                 Button("設定門市密碼", (_, _) => EditStoreKey()),
                 Button("連線至所選門市", (_, _) => JoinStore()))))));
 
@@ -324,6 +327,107 @@ internal sealed class Dashboard : Form
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         monitor?.Reconfigure();
         RefreshData();
+    }
+
+    private static List<string> ParseCsvRow(string line)
+    {
+        var cols = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '"')
+            {
+                if (inQuotes && i + 1 < line.Length && line[i + 1] == '"') { current.Append('"'); i++; }
+                else inQuotes = !inQuotes;
+            }
+            else if (ch == ',' && !inQuotes) { cols.Add(current.ToString().Trim()); current.Clear(); }
+            else current.Append(ch);
+        }
+        cols.Add(current.ToString().Trim());
+        return cols;
+    }
+
+    private async Task ImportCsvAsync()
+    {
+        using var picker = new OpenFileDialog
+        {
+            Title = "選擇門市清單 CSV（支援路易莎 11 欄清單或 門市名稱,密碼）",
+            Filter = "CSV 檔案|*.csv|所有檔案|*.*"
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            var lines = await File.ReadAllLinesAsync(picker.FileName, Encoding.UTF8);
+            var parsed = new List<(string Id, string Name, string Password)>();
+            var skipped = 0;
+            var index = 0;
+            int nameCol = 0, phoneCol = 1, idCol = -1;
+            foreach (var raw in lines)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var cols = ParseCsvRow(raw);
+                if (cols.Count < 2) continue;
+                if (index == 0 && (cols.Contains("門市名稱") || cols.Contains("電話")))
+                {
+                    nameCol = Math.Max(0, cols.IndexOf("門市名稱"));
+                    phoneCol = cols.IndexOf("電話") is >= 0 and var p ? p : 1;
+                    idCol = cols.IndexOf("Id");
+                    index++;
+                    continue;
+                }
+                index++;
+                if (nameCol >= cols.Count || phoneCol >= cols.Count) continue;
+                var name = cols[nameCol];
+                var digits = Regex.Replace(cols[phoneCol], @"\D", "");
+                if (digits.Length < 8) { skipped++; continue; }
+                var pwd = digits[^8..];
+                var id = idCol >= 0 && idCol < cols.Count && !string.IsNullOrWhiteSpace(cols[idCol])
+                    ? cols[idCol] : $"louisa_{parsed.Count + 1:D4}";
+                if (string.IsNullOrWhiteSpace(name) || !NetworkValidation.IsWpa2Passphrase(pwd)) { skipped++; continue; }
+                parsed.Add((id, name, pwd));
+            }
+            if (parsed.Count == 0)
+                throw new ArgumentException("CSV 檔案中沒有可匯入的有效門市資料。");
+
+            var ssidHex = WifiIdentity.EncodeSsid("LouisaCoffee");
+            var storesList = parsed.Select(x => new Store(x.Id, x.Name, ssidHex, [])).ToArray();
+            var existing = store.Snapshot().Catalogs.SingleOrDefault(c => c.Provider == "louisa");
+            var version = (existing?.Version ?? 0) + 1;
+            var catalog = new StoreCatalog("louisa", version, DateTimeOffset.UtcNow.AddYears(5), storesList);
+            var payload = JsonSerializer.SerializeToUtf8Bytes(catalog);
+
+            var keyDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntelligentWifi");
+            Directory.CreateDirectory(keyDir);
+            var keyPath = Path.Combine(keyDir, "local-catalog.pem");
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            if (File.Exists(keyPath))
+                ecdsa.ImportFromPem(await File.ReadAllTextAsync(keyPath, Encoding.UTF8));
+            else
+                await File.WriteAllTextAsync(keyPath, ecdsa.ExportECPrivateKeyPem(), new UTF8Encoding(false));
+
+            var signature = ecdsa.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+            var publicPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+            var entry = providers.VerifyCatalog(payload, signature, publicPem, DateTimeOffset.UtcNow);
+
+            monitor?.Reconfigure();
+            await ExecuteAsync(() =>
+            {
+                store.InstallCatalog(entry);
+                foreach (var item in parsed)
+                    store.SaveStoreKey("louisa", item.Id, item.Password);
+            });
+            if (IsDisposed) return;
+            RefreshData();
+            monitor?.Reconfigure();
+            Inform($"已成功匯入 {parsed.Count} 間合作門市與密碼！（略過 {skipped} 筆無電話資料）");
+        }
+        catch (ArgumentException ex) { if (!IsDisposed) Inform(ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        { if (!IsDisposed) Inform("匯入 CSV 失敗，請確認檔案格式與權限。"); }
+        finally { if (!IsDisposed) Cursor = Cursors.Default; }
     }
 
     private void EditStoreKey()
