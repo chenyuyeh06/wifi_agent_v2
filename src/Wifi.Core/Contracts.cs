@@ -38,6 +38,7 @@ public sealed record PortalSecret(string Account, string Password);
 public sealed record Store(string Id, string Name, string SsidHex, string[] Bssids);
 public sealed record StoreCatalog(string Provider, long Version, DateTimeOffset Expires, Store[] Stores);
 public sealed record JoinSelection(string Provider, string StoreId, WifiIdentity Target);
+public sealed record StorePrompt(string Provider, string DisplayName, WifiIdentity Target, Store[] Candidates);
 
 public interface IWifiPlatform : IDisposable
 {

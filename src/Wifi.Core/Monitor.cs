@@ -24,10 +24,12 @@ public sealed class Monitor : IAsyncDisposable
     private LinkState? observedState;
     private Guid? triedPortal;
     private bool triedProvider;
+    private string? promptedBssid;
     private Status status;
     private sealed record Request(Guid? Profile = null, (string Provider, string Store)? Store = null);
 
     public event Action<Status>? Updated;
+    public event Action<StorePrompt>? StoreSelectionRequired;
     public Status Current => Volatile.Read(ref status);
 
     public Monitor(IWifiPlatform platform, StateStore store, IConnectivityProbe probe, ProviderRegistry providers,
@@ -104,6 +106,7 @@ public sealed class Monitor : IAsyncDisposable
             observedState = snapshot.State;
             triedPortal = null;
             triedProvider = false;
+            promptedBssid = null;
         }
 
         var settings = store.ReadSettings();
@@ -236,6 +239,16 @@ public sealed class Monitor : IAsyncDisposable
         var match = providers.Match(visible, catalogs, learned, clock.GetUtcNow(), requested);
         if (match is null)
         {
+            if (requested is null)
+            {
+                var prompt = providers.FindPromptCandidates(visible, catalogs, clock.GetUtcNow());
+                if (prompt is not null && prompt.Target.Bssid != promptedBssid)
+                {
+                    promptedBssid = prompt.Target.Bssid;
+                    triedProvider = true;
+                    StoreSelectionRequired?.Invoke(prompt);
+                }
+            }
             Publish(null, InternetState.Unknown, Stage.Waiting, ResultCode.UnknownNetwork);
             return;
         }

@@ -73,4 +73,21 @@ public sealed class ProviderRegistry(IEnumerable<IStoreProvider> providers)
         var unique = candidates.Distinct().Take(2).ToArray();
         return unique.Length == 1 ? unique[0] : null;
     }
+
+    public StorePrompt? FindPromptCandidates(IReadOnlyList<VisibleAccessPoint> visible,
+        IEnumerable<StoreCatalog> catalogs, DateTimeOffset now)
+    {
+        foreach (var catalog in catalogs)
+        {
+            if (catalog.Expires <= now || catalog.Stores.Length == 0 ||
+                !modules.TryGetValue(catalog.Provider, out var module))
+                continue;
+            foreach (var ap in visible.Select(item => item.Identity))
+            {
+                if (ap.Bssid is null || !module.SupportsSsid(ap.SsidHex)) continue;
+                return new(module.Id, module.DisplayName, ap, catalog.Stores);
+            }
+        }
+        return null;
+    }
 }

@@ -12,8 +12,16 @@ internal sealed class ProfileEditor : Form
     private readonly TextBox accountField = Field(), passwordField = Field(), account = Field(), password = Field();
     private readonly TextBox captiveApi = Field();
     private readonly ComboBox kind = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
-    private readonly CheckBox automatic = new() { Text = "自動登入此 BSSID", AutoSize = true };
-    private readonly CheckBox removeSecret = new() { Text = "移除既有帳號密碼", AutoSize = true };
+    private readonly CheckBox automatic = new() { Text = "連上此 Wi-Fi 時自動登入網頁", AutoSize = true };
+    private readonly CheckBox showAdvanced = new() { Text = "顯示進階網頁欄位設定（選填）", AutoSize = true };
+    private readonly CheckBox removeSecret = new() { Text = "移除已儲存的帳號密碼", AutoSize = true };
+    private readonly Label hint = new()
+    {
+        Text = "帳密留白會保留原本設定；若選「Manual」則只需連上後手動開啟登入頁。",
+        ForeColor = Color.DimGray,
+        AutoSize = true
+    };
+    private readonly List<(Control Label, Control Field, bool IsAdapter, bool IsAdvanced)> rows = [];
     private readonly PortalProfile? original;
     private readonly WifiIdentity? current;
 
@@ -25,10 +33,15 @@ internal sealed class ProfileEditor : Form
     {
         original = profile;
         current = network;
+        Font = new Font("Microsoft JhengHei UI", 9.5f);
         Text = profile is null ? "新增網路設定" : "編輯網路設定";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(680, 530);
-        MinimumSize = new Size(680, 500);
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        MinimumSize = new Size(640, 260);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+
         kind.DataSource = Enum.GetValues<PortalKind>();
         var editable = profile is null ? network : new WifiIdentity(profile.SsidHex, profile.Bssid, "");
         ssid.Text = editable?.Name ?? "";
@@ -43,17 +56,18 @@ internal sealed class ProfileEditor : Form
         password.UseSystemPasswordChar = true;
 
         var fields = new TableLayoutPanel { AutoSize = true, ColumnCount = 2 };
-        Add(fields, "SSID", ssid);
-        Add(fields, "BSSID", bssid);
-        Add(fields, "Portal Adapter", kind);
-        Add(fields, "登入頁 HTTPS 網址", login);
-        Add(fields, "提交 HTTPS 網址", submit);
-        Add(fields, "CAPPORT HTTPS（選填）", captiveApi);
-        Add(fields, "帳號欄位名稱", accountField);
-        Add(fields, "密碼欄位名稱", passwordField);
-        Add(fields, "新帳號", account);
-        Add(fields, "新密碼", password);
-        var save = Button("儲存", (_, _) => Save());
+        AddRow(fields, "Wi-Fi 名稱 (SSID)", ssid, false, false);
+        AddRow(fields, "路由器位址 (BSSID)", bssid, false, true);
+        AddRow(fields, "登入方式", kind, false, false);
+        AddRow(fields, "登入頁網址 (HTTPS)", login, false, false);
+        AddRow(fields, "送出帳密網址 (HTTPS)", submit, true, false);
+        AddRow(fields, "帳號", account, true, false);
+        AddRow(fields, "密碼", password, true, false);
+        AddRow(fields, "CAPPORT API（選填）", captiveApi, false, true);
+        AddRow(fields, "網頁帳號欄位名", accountField, true, true);
+        AddRow(fields, "網頁密碼欄位名", passwordField, true, true);
+
+        var save = PrimaryButton("儲存", (_, _) => Save());
         var cancel = Button("取消", (_, _) => DialogResult = DialogResult.Cancel);
         AcceptButton = save;
         CancelButton = cancel;
@@ -64,18 +78,35 @@ internal sealed class ProfileEditor : Form
             bssid.Text = selected.Bssid ?? "";
         });
         useCurrent.Enabled = network is not null;
-        Controls.Add(Stack(fields, automatic, removeSecret,
-            new Label { Text = "憑證留白會保留既有資料。更改網路、BSSID 或入口網站時需重新輸入。", AutoSize = true },
-            Toolbar(save, cancel, useCurrent)));
+
+        Controls.Add(Stack(fields, automatic, showAdvanced, removeSecret, hint, Toolbar(save, cancel, useCurrent)));
         kind.SelectedValueChanged += (_, _) => UpdateFields();
+        showAdvanced.CheckedChanged += (_, _) => UpdateFields();
         UpdateFields();
+    }
+
+    private void AddRow(TableLayoutPanel table, string labelText, Control field, bool isAdapter, bool isAdvanced)
+    {
+        var index = table.RowCount++;
+        var label = new Label { Text = labelText, Anchor = AnchorStyles.Left, AutoSize = true, Margin = new Padding(0, 6, 12, 6) };
+        field.Margin = new Padding(0, 4, 0, 4);
+        table.Controls.Add(label, 0, index);
+        table.Controls.Add(field, 1, index);
+        rows.Add((label, field, isAdapter, isAdvanced));
     }
 
     private void UpdateFields()
     {
-        var isAutomaticAdapter = kind.SelectedItem is PortalKind.Form or PortalKind.Json;
-        foreach (var control in new Control[] { submit, accountField, passwordField, account, password, automatic })
-            control.Enabled = isAutomaticAdapter;
+        var isAuto = kind.SelectedItem is PortalKind.Form or PortalKind.Json;
+        var adv = showAdvanced.Checked;
+        foreach (var (label, field, isAdapter, isAdvanced) in rows)
+        {
+            var visible = (!isAdapter || isAuto) && (!isAdvanced || adv);
+            label.Visible = visible;
+            field.Visible = visible;
+        }
+        automatic.Visible = isAuto;
+        removeSecret.Visible = isAuto && original is not null;
     }
 
     private void Save()
@@ -106,20 +137,14 @@ internal sealed class ProfileEditor : Form
         }
     }
 
-    internal static TextBox Field() => new() { Width = 420, MaxLength = 1024 };
+    internal static TextBox Field() => new() { Width = 380, MaxLength = 1024 };
     internal static string? Optional(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    internal static void Add(TableLayoutPanel table, string label, Control field)
-    {
-        var index = table.RowCount++;
-        table.Controls.Add(new Label { Text = label, Anchor = AnchorStyles.Left, AutoSize = true }, 0, index);
-        table.Controls.Add(field, 1, index);
-    }
 }
 
 internal sealed class CatalogEditor : Form
 {
     private readonly TextBox payload = ProfileEditor.Field(), signature = ProfileEditor.Field(), key = ProfileEditor.Field();
-    private readonly CheckBox remote = new() { Text = "由 HTTPS 下載目錄及簽章", AutoSize = true };
+    private readonly CheckBox remote = new() { Text = "改由 HTTPS 網址下載目錄與簽章", AutoSize = true };
     private readonly Button import;
     private readonly CancellationTokenSource closing = new();
     private readonly ProviderRegistry registry;
@@ -129,19 +154,31 @@ internal sealed class CatalogEditor : Form
     {
         this.registry = registry;
         this.store = store;
-        Text = "更新門市目錄";
+        Font = new Font("Microsoft JhengHei UI", 9.5f);
+        Text = "匯入／更新合作門市清單";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(690, 280);
+        ClientSize = new Size(690, 290);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+
         var fields = new TableLayoutPanel { AutoSize = true, ColumnCount = 2 };
-        ProfileEditor.Add(fields, "門市 JSON", Toolbar(payload, Browse(payload, "JSON|*.json")));
-        ProfileEditor.Add(fields, "DER 簽章", Toolbar(signature, Browse(signature, "簽章|*.sig|所有檔案|*.*")));
-        ProfileEditor.Add(fields, "簽署者公開金鑰", Toolbar(key, Browse(key, "PEM|*.pem")));
-        import = Button("驗證並匯入", Install);
+        Add(fields, "門市清單檔 (.json)", Toolbar(payload, Browse(payload, "JSON|*.json")));
+        Add(fields, "安全簽章檔 (.sig)", Toolbar(signature, Browse(signature, "簽章|*.sig|所有檔案|*.*")));
+        Add(fields, "簽署者公鑰 (.pem)", Toolbar(key, Browse(key, "PEM|*.pem")));
+        import = PrimaryButton("驗證並匯入", Install);
         Controls.Add(Stack(remote, fields, new Label
         {
-            Text = "首次匯入時，請從你信任的管道取得簽署者的 P-256 公開金鑰。",
+            Text = "請選擇由信任來源提供的門市清單、簽章與 P-256 公開金鑰。",
+            ForeColor = Color.DimGray,
             AutoSize = true
         }, Toolbar(import, Button("取消", (_, _) => Close()))));
+    }
+
+    private static void Add(TableLayoutPanel table, string label, Control field)
+    {
+        var index = table.RowCount++;
+        table.Controls.Add(new Label { Text = label, Anchor = AnchorStyles.Left, AutoSize = true, Margin = new Padding(0, 6, 12, 6) }, 0, index);
+        table.Controls.Add(field, 1, index);
     }
 
     private async void Install(object? sender, EventArgs args)
@@ -226,5 +263,60 @@ internal sealed class CatalogEditor : Form
     {
         if (disposing) closing.Dispose();
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class StorePicker : Form
+{
+    private readonly Store[] allStores;
+    private readonly TextBox search = new() { Width = 380, PlaceholderText = "輸入門市名稱關鍵字（例如：竹北、信義）" };
+    private readonly ListBox list = new() { Width = 380, Height = 220 };
+    public Store? SelectedStore { get; private set; }
+
+    public StorePicker(StorePrompt prompt)
+    {
+        allStores = prompt.Candidates.OrderBy(s => s.Name).ToArray();
+        Font = new Font("Microsoft JhengHei UI", 9.5f);
+        Text = $"選擇 {prompt.DisplayName} 門市";
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(440, 390);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+
+        var title = new Label
+        {
+            Text = $"偵測到附近的「{prompt.Target.Name}」熱點！\n請點選你目前所在的門市，連線成功後下次將自動連上：",
+            AutoSize = true
+        };
+        var connect = PrimaryButton("連線至此門市", (_, _) => ConfirmSelection());
+        var cancel = Button("暫不連線", (_, _) => DialogResult = DialogResult.Cancel);
+        AcceptButton = connect;
+        CancelButton = cancel;
+
+        search.TextChanged += (_, _) => FilterStores();
+        list.DoubleClick += (_, _) => ConfirmSelection();
+        list.DisplayMember = nameof(Store.Name);
+        FilterStores();
+
+        Controls.Add(Stack(title, search, list, Toolbar(connect, cancel)));
+    }
+
+    private void FilterStores()
+    {
+        var keyword = search.Text.Trim();
+        list.Items.Clear();
+        foreach (var item in allStores)
+        {
+            if (string.IsNullOrEmpty(keyword) || item.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                list.Items.Add(item);
+        }
+        if (list.Items.Count > 0) list.SelectedIndex = 0;
+    }
+
+    private void ConfirmSelection()
+    {
+        if (list.SelectedItem is not Store chosen) return;
+        SelectedStore = chosen;
+        DialogResult = DialogResult.OK;
     }
 }
