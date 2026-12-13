@@ -36,9 +36,8 @@ internal sealed class ProfileEditor : Form
         Font = new Font("Microsoft JhengHei UI", 9.5f);
         Text = profile is null ? "新增網路設定" : "編輯網路設定";
         StartPosition = FormStartPosition.CenterParent;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        MinimumSize = new Size(640, 260);
+        ClientSize = new Size(650, 480);
+        MinimumSize = new Size(640, 320);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
 

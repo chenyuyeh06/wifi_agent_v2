@@ -60,15 +60,18 @@ internal sealed class Dashboard : Form
             if (pendingPrompt is not null) OpenStorePicker();
         };
 
-        var card = new Panel
+        var card = new FlowLayoutPanel
         {
             BackColor = Color.FromArgb(245, 247, 250),
             BorderStyle = BorderStyle.FixedSingle,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
             Padding = new Padding(16),
-            Width = 810,
-            AutoSize = true
+            MinimumSize = new Size(800, 115),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
-        card.Controls.Add(Stack(networkTitle, statusBadge, technicalSub, last));
+        card.Controls.AddRange([networkTitle, statusBadge, technicalSub, last]);
 
         openPortalBtn = PrimaryButton("開啟登入頁", (_, _) => OpenPortal());
         pickStoreBtn = PrimaryButton("選擇附近門市並連線", (_, _) => OpenStorePicker());
