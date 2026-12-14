@@ -71,7 +71,7 @@ public sealed class ProviderRegistry(IEnumerable<IStoreProvider> providers)
             }
         }
         var unique = candidates.Distinct().Take(2).ToArray();
-        return unique.Length == 1 ? unique[0] : null;
+        return unique.Length == 1 ? unique[0] : (selected.HasValue && unique.Length > 0 ? unique[0] : null);
     }
 
     public StorePrompt? FindPromptCandidates(IReadOnlyList<VisibleAccessPoint> visible,
