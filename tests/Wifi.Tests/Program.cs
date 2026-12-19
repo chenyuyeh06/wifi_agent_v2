@@ -24,7 +24,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Changing the network cancels a pending portal job", CancelOnChange),
     ("Shutdown cancels a portal job and preserves the retry guard", CancelOnShutdown),
     ("Permission failure is reported without probing", PermissionDenied),
-    ("Provider joins one authorized target and learns after verification", ProviderJoin)
+    ("Provider joins one authorized target and learns after verification", () => ProviderJoin(false)),
+    ("Nearest store joins without a picker", () => ProviderJoin(true))
 };
 
 var failures = 0;
@@ -112,6 +113,16 @@ static Task CatalogMatching()
     Check(registry.Match([new(unknown)], [unsigned], [], now, ("louisa", "manual"))?.StoreId == "manual");
     var learned = new LearnedAccessPoint("louisa", "manual", unknown.SsidHex, unknown.Bssid!, now);
     Check(registry.Match([new(unknown)], [unsigned], [learned], now, null)?.StoreId == "manual");
+    Check(registry.Match([new(target, -75), new(unknown, -40)], [unsigned], [learned], now, null)?.Target == unknown);
+    var fix = new PositionFix(25, 121, 20, now);
+    var local = unsigned with { Stores = [unsigned.Stores[1] with { Lat = 25, Lng = 121 }] };
+    JoinSelection? Pick(PositionFix position) => registry.Nearest([new(unknown)], [local], [], now, position);
+    Check(Pick(fix)?.StoreId == "manual");
+    Check(Pick(fix with { Timestamp = now.AddMinutes(-2) }) is null);
+    Check(Pick(fix with { AccuracyMeters = 101 }) is null);
+    Check(Pick(fix with { Lat = 25.01 }) is null);
+    local = local with { Stores = [local.Stores[0], local.Stores[0] with { Id = "second", Lat = 25.0001 }] };
+    Check(Pick(fix) is null);
     Check(registry.Match([new(target), new(unknown)], [unsigned], [learned], now, null) is null);
     return Task.CompletedTask;
 }
@@ -331,17 +342,18 @@ static async Task CancelOnShutdown()
     Check(!reopened.Reserve($"portal/{profile.Id:N}", DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2)));
 }
 
-static async Task ProviderJoin()
+static async Task ProviderJoin(bool locate)
 {
     using var fixture = new Fixture();
     fixture.Configure();
     var payload = JsonSerializer.SerializeToUtf8Bytes(new StoreCatalog("louisa", 1, DateTimeOffset.UtcNow.AddDays(1),
-        [new("lab", "Authorized AP", Fixture.Cafe.SsidHex, [Fixture.Cafe.Bssid!])]));
+        [new("lab", "Authorized AP", Fixture.Cafe.SsidHex, locate ? [] : [Fixture.Cafe.Bssid!], 25, 121)]));
     using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     fixture.Store.InstallCatalog(fixture.Providers.VerifyCatalog(payload, Sign(key, payload),
         key.ExportSubjectPublicKeyInfoPem(), DateTimeOffset.UtcNow));
     fixture.Store.SaveStoreKey("louisa", "lab", "lab-passphrase");
     fixture.Wifi.Visible = [new(Fixture.Cafe)];
+    if (locate) fixture.Wifi.Position = new(25, 121, 15, DateTimeOffset.UtcNow);
     fixture.Probe.State = InternetState.Online;
     await using var monitor = fixture.Start();
     await Eventually(() => fixture.Store.Snapshot().Learned.Length == 1 && monitor.Current.Stage == Stage.Online);
@@ -414,8 +426,10 @@ sealed class Fixture : IDisposable
     }
 }
 
-sealed class FakeWifi : IWifiPlatform
+sealed class FakeWifi : IWifiPlatform, IPositionSource
 {
+    public PositionFix? Position;
+    public Task<PositionFix?> LocateAsync(CancellationToken ct) => Task.FromResult(Position);
     public volatile WifiSnapshot State = new(LinkState.Disconnected);
     public VisibleAccessPoint[] Visible { get; set; } = [];
     public Func<bool, HttpClient>? ClientFactory { get; init; }

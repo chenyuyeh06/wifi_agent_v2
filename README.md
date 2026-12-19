@@ -2,11 +2,24 @@
 
 Windows MVP 在登入後常駐通知區。它接收 Wi-Fi 與 IP 狀態事件，在背景檢查目前 Wi-Fi 的網際網路連通性，並對已授權、已設定的 HTTPS 入口網站執行登入。Android 和 iOS 專案提供原生介面庫，供各自的應用程式整合。
 
+## 開機快速連線
+
+1. 已儲存的 Wi-Fi 由 Windows WLAN AutoConfig 處理。在 Windows 勾選該網路的「自動連線」。如需將服務設為開機自動啟動，可在系統管理員 PowerShell 執行下列指令，把範例改為現有的設定檔與介面名稱。腳本只調整指定設定檔與服務啟動類型，不讀取密碼。登入前能否連線取決於該設定檔是否可供系統使用、驅動及驗證方式。
+
+```powershell
+netsh wlan show profiles
+.\Enable-EarlyWifi.ps1 -Profile "Home" -Interface "Wi-Fi"
+```
+
+2. 在固定目錄開啟新版，勾選「自動連線與背景認證」和「登入 Windows 時立即啟動」。舊版已勾選者請先取消再勾選一次。排程以目前使用者執行，沒有額外延遲，電池供電時也能執行。建立失敗時會提示並改用一般登入啟動。首次檢查立即執行，前 10 秒遇到 WLAN 尚未就緒或快取沒有目標時，每 2 秒再檢查一次。Windows 不保證與藍牙同步或早於 OneDrive。
+3. 在「合作門市」匯入含門市座標的清單，確認已儲存該店授權密碼，啟用合作門市並允許 Windows 定位。CSV 欄位可用 `Id,門市名稱,電話,緯度,經度`，請使用穩定的 Id。若匯入後的密碼與店家提供的不同，請先用「設定門市密碼」更正。發行包未附真實門市清單或密碼。
+4. 背景程式優先比對已知 BSSID。對未列 BSSID 的門市，偵測到對應 Wi-Fi 時最多等 3 秒取得定位，僅在定位不超過 60 秒、精度誤差不超過 100 公尺、最近店在 150 公尺內且與次近店的距離差超過兩倍誤差時自動選店。座標只在本機比對。定位與訊號無法證明基地台身分，建議優先使用含 BSSID 的目錄。無法判斷時保留人工選店。門市連線與入口網站認證需要登入後的使用者憑證。
+
 ## Windows 安裝與啟動
 
 建議使用仍受支援且已更新的 Windows 11，並安裝最新版 **.NET 10 Desktop Runtime**。若使用原始碼建置，請安裝 **.NET 10 SDK**。 [Microsoft .NET 10 下載](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-工作區的 `artifacts/IntelligentWifi-win-x64.zip` 是 Windows x64 發行檔。將它解壓縮至固定目錄後執行 `Wifi.Windows.exe`。從原始碼執行的指令如下。
+工作區的 `artifacts/IntelligentWifi-fast.zip` 是 Windows x64 發行檔。將它解壓縮至固定目錄後執行 `Wifi.Windows.exe`。從原始碼執行的指令如下。
 
 ```powershell
 dotnet build Wifi.slnx -c Release
@@ -61,7 +74,7 @@ Android／iOS adapter 已對官方參考組件完成 C# 編譯檢查，APK、IPA
 
 ```powershell
 dotnet run --project tests/Wifi.Tests -c Release
-dotnet src/Wifi.Windows/bin/Release/net10.0-windows/Wifi.Windows.dll --native-check
+dotnet src/Wifi.Windows/bin/Release/net10.0-windows10.0.19041.0/Wifi.Windows.dll --native-check
 ```
 
 更多情境、現場驗收與效能測量方式見 [測試指南](docs/testing.md)。平台能力與設計細節見 [可行性分析](docs/feasibility.md) 與 [系統架構](docs/architecture.md)。

@@ -26,7 +26,12 @@ public sealed record WifiIdentity(string SsidHex, string? Bssid, string Interfac
 }
 
 public sealed record WifiSnapshot(LinkState State, WifiIdentity? Identity = null, bool OtherInternet = false);
-public sealed record VisibleAccessPoint(WifiIdentity Identity);
+public sealed record VisibleAccessPoint(WifiIdentity Identity, int? Rssi = null);
+public sealed record PositionFix(double Lat, double Lng, double AccuracyMeters, DateTimeOffset Timestamp);
+public interface IPositionSource
+{
+    Task<PositionFix?> LocateAsync(CancellationToken ct);
+}
 public sealed record PortalProfile(Guid Id, string SsidHex, string? Bssid, bool Automatic, PortalKind Kind,
     string? LoginUrl, string? SubmitUrl, string AccountField, string PasswordField, string? CaptiveApiUrl = null);
 public sealed record Settings(bool Automatic = false, bool Notifications = true, bool Providers = false);

@@ -11,7 +11,7 @@ using static Wifi.Windows.NativeWlan;
 
 namespace Wifi.Windows;
 
-internal sealed class WindowsWifi : IWifiPlatform
+internal sealed class WindowsWifi : IWifiPlatform, IPositionSource
 {
     private readonly object gate = new();
     private readonly Notify callback;
@@ -26,6 +26,22 @@ internal sealed class WindowsWifi : IWifiPlatform
         NetworkChange.NetworkAddressChanged += OnAddressChanged;
         NetworkChange.NetworkAvailabilityChanged += OnAvailabilityChanged;
         SystemEvents.PowerModeChanged += OnPowerChanged;
+    }
+
+    public async Task<PositionFix?> LocateAsync(CancellationToken ct)
+    {
+        try
+        {
+            var locator = new global::Windows.Devices.Geolocation.Geolocator();
+            var position = await locator.GetGeopositionAsync(TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(3)).AsTask(ct);
+            var coordinate = position.Coordinate;
+            var point = coordinate.Point.Position;
+            return new(point.Latitude, point.Longitude, coordinate.Accuracy, coordinate.Timestamp);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is UnauthorizedAccessException
+            or COMException or InvalidOperationException or TimeoutException or OperationCanceledException)
+        { return null; }
     }
 
     public ValueTask<WifiSnapshot> ReadAsync(CancellationToken ct)
@@ -96,7 +112,7 @@ internal sealed class WindowsWifi : IWifiPlatform
                         var bssid = Convert.ToHexString(entry.Bssid);
                         if (entry.BssType == Infrastructure && (entry.Capability & 0x10) != 0 &&
                             entry.Ssid.Hex is { } hex && NetworkValidation.IsBssid(bssid))
-                            items.Add(new(new(hex, bssid, adapter.Id.ToString("D"))));
+                            items.Add(new(new(hex, bssid, adapter.Id.ToString("D")), entry.Rssi));
                     }
                 }
                 finally { WlanFreeMemory(buffer); }

@@ -29,8 +29,8 @@ internal sealed class Dashboard : Form
     private readonly CheckBox quickAuto = new() { Text = "背景自動認證", AutoSize = true };
     private readonly CheckBox automatic = new() { Text = "啟用自動連線與背景認證", AutoSize = true };
     private readonly CheckBox notifications = new() { Text = "顯示連線結果與登入提醒通知", AutoSize = true };
-    private readonly CheckBox startup = new() { Text = "開機登入 Windows 時自動啟動", AutoSize = true };
-    private readonly CheckBox enableProviders = new() { Text = "啟用合作門市自動連網 (Louisa Coffee)", AutoSize = true };
+    private readonly CheckBox startup = new() { Text = "登入 Windows 時立即啟動（工作排程器）", AutoSize = true };
+    private readonly CheckBox enableProviders = new() { Text = "啟用合作門市自動連網（含背景定位比對最近門市）", AutoSize = true };
 
     private readonly ListView profiles = List("Wi-Fi 名稱|210", "路由器位址|140", "登入方式|140", "自動登入|90");
     private readonly ListView stores = List("合作商家|150", "門市名稱|240", "目錄版本|80", "到期日|120");
@@ -128,7 +128,7 @@ internal sealed class Dashboard : Form
         };
         notifications.CheckedChanged += async (_, _) => await SavePreferencesAsync();
         enableProviders.CheckedChanged += async (_, _) => await SavePreferencesAsync();
-        startup.CheckedChanged += (_, _) => { if (!syncing) Execute(SaveStartup); };
+        startup.CheckedChanged += (_, _) => { if (!syncing && !Execute(SaveStartup)) RefreshData(); };
         profiles.DoubleClick += async (_, _) => { if (ProfileSelected is { } p) await EditProfileAsync(p); };
         FormClosing += (_, args) =>
         {
@@ -136,7 +136,7 @@ internal sealed class Dashboard : Form
             args.Cancel = true;
             Hide();
         };
-        RefreshData();
+        Load += (_, _) => RefreshData();
     }
 
     public void Attach(WifiMonitor value)
@@ -225,7 +225,7 @@ internal sealed class Dashboard : Form
             enableProviders.Checked = data.Settings.Providers;
             notifications.Checked = data.Settings.Notifications;
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            startup.Checked = key?.GetValue(RunValue) is string;
+            startup.Checked = key?.GetValue(RunValue) is string || LoginTask.Enabled();
         }
         finally { syncing = false; }
 
@@ -542,8 +542,18 @@ internal sealed class Dashboard : Form
     private void SaveStartup()
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (startup.Checked) key.SetValue(RunValue, $"\"{Application.ExecutablePath}\" --tray");
-        else key.DeleteValue(RunValue, throwOnMissingValue: false);
+        try
+        {
+            LoginTask.Set(startup.Checked);
+            key.DeleteValue(RunValue, throwOnMissingValue: false);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or
+            UnauthorizedAccessException or IOException)
+        {
+            if (!startup.Checked) throw new ArgumentException("無法取消排程，請檢查工作排程器權限。", ex);
+            key.SetValue(RunValue, $"\"{Application.ExecutablePath}\" --tray");
+            Inform("工作排程器無法建立任務，已改用一般登入啟動，可能較晚執行。");
+        }
     }
 
     private async Task ClearHistoryAsync()

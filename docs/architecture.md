@@ -50,7 +50,7 @@ flowchart TD
 ```
 
 - Windows 優先接收 Native Wi-Fi ACM 與 IP 事件。啟用自動功能期間，每 120 秒補一次事件，處理平台通知遺失、入口網站認證過期或 OS 快取更新。Windows 讀取 Provider 的 BSS cache，不發出主動掃描要求。
-- 應用程式在同一個 worker 上序列化評估與登入，650 ms 合併事件，事件佇列最多一筆。已有 Wi-Fi 關聯時，不主動切換基地台。Windows OS 回報其他 Internet 連線時，也不發送 Provider 連線請求。
+- 應用程式在同一個 worker 上序列化評估與登入，首次立即評估，後續以 650 ms 合併事件，事件佇列最多一筆。已有 Wi-Fi 關聯時，不主動切換基地台。Windows OS 回報其他 Internet 連線時，也不發送 Provider 連線請求。
 - Windows 將 TCP socket 限定在指定 Wi-Fi 介面，DNS 使用系統 resolver，HTTPS 使用標準 OS 信任鏈。VPN、代理專用網路、阻擋公共 probe 的網路或允許 probe 進入的 walled garden，仍可能影響連通性判斷。Windows NLM 也是作業系統的狀態提示。 [Windows IPv4 socket options](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options) · [Windows IPv6 socket options](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ipv6-socket-options) · [NCSI](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview)
 - 設定檔可選填網路管理員提供的 RFC 8908 CAPPORT HTTPS 網址。App 透過相同 Wi-Fi 發出匿名 GET，在登入前與登入後讀取 `captive`。當 API 回報 `true` 時，即使公開探測端點在允許清單中也會顯示需要登入。`false` 仍需要外部 HTTPS 探測成功。API 不可用時，以 HTTPS 可用性與 HTTP 入口網站訊號判斷。自動發現 CAPPORT URI 的 DHCP／RA 整合列入後續開發。 [RFC 8908 API](https://www.rfc-editor.org/rfc/rfc8908) · [RFC 8910 發現](https://www.rfc-editor.org/rfc/rfc8910)
 
@@ -89,7 +89,7 @@ sequenceDiagram
 
 `IStoreProvider` 提供店家模組 ID、顯示名稱、合法 SSID 範圍。要加入新 Provider，實作介面、註冊模組並發布經授權簽署的門市目錄。目錄以 ECDSA P-256／SHA-256 DER 簽章驗證原始 JSON bytes，首次匯入由使用者提供信任金鑰，後續版本固定該金鑰指紋並遞增版號。維護者可從 HTTPS 或本機檔案匯入，新舊門市按穩定 ID 對應。目錄完全獨立於本機憑證。
 
-比對使用簽署的 BSSID 或先前驗證的配對。人工指定門市時，只有在系統快取中存在唯一可用目標、且該 BSSID 沒有歸屬其他門市時才提交。模糊或未知配對可交給 Windows Wi-Fi 設定。Windows 顯式提供期望 BSSID，從 OS 讀回實際 SSID/BSSID，再驗證 HTTPS。只有網際網路驗證成功才學習，僅完成 Wi-Fi 關聯則回報「已連 Wi-Fi，網際網路尚未驗證」。整體請求預算 45 秒，其中 Native Wi-Fi 非同步接受請求後有最多約 18 秒的有界等待。 [Windows 連線參數](https://learn.microsoft.com/windows/win32/api/wlanapi/ns-wlanapi-wlan_connection_parameters)
+優先比對目錄 BSSID 或先前驗證的配對，有多個目標時優先採用較強訊號。未指定 BSSID 的門市可依近期定位選定或手動指定，排除已屬其他門市的基地台。模糊或未知配對可交給 Windows Wi-Fi 設定。Windows 顯式提供期望 BSSID，從 OS 讀回實際 SSID/BSSID，再驗證 HTTPS。只有網際網路驗證成功才學習，僅完成 Wi-Fi 關聯則回報「已連 Wi-Fi，網際網路尚未驗證」。整體請求預算 45 秒，其中 Native Wi-Fi 非同步接受請求後有最多約 18 秒的有界等待。 [Windows 連線參數](https://learn.microsoft.com/windows/win32/api/wlanapi/ns-wlanapi-wlan_connection_parameters)
 
 ### 取消與復原
 

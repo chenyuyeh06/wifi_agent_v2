@@ -26,8 +26,9 @@ internal static class Program
             using var dashboard = new Dashboard(store, providers);
             var monitor = new WifiMonitor(new WindowsWifi(), store, ConnectivityProbe.Default(), providers,
                 [new HttpPortalAdapter(PortalKind.Form), new HttpPortalAdapter(PortalKind.Json)],
-                fallbackInterval: TimeSpan.FromSeconds(120));
+                fallbackInterval: TimeSpan.FromSeconds(120), startImmediately: false);
             dashboard.Attach(monitor);
+            monitor.Start();
             if (!args.Contains("--tray", StringComparer.Ordinal)) dashboard.Show();
             try { Application.Run(); }
             finally { monitor.DisposeAsync().AsTask().GetAwaiter().GetResult(); }

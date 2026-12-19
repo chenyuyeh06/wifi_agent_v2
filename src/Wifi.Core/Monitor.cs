@@ -14,6 +14,8 @@ public sealed class Monitor : IAsyncDisposable
     private readonly TimeProvider clock;
     private readonly TimeSpan debounce;
     private readonly Timer? fallback;
+    private readonly Timer? warmup;
+    private int warmupChecks;
     private readonly object gate = new();
     private readonly CancellationTokenSource shutdown = new();
     private readonly Channel<bool> signals = Channel.CreateBounded<bool>(1);
@@ -34,7 +36,7 @@ public sealed class Monitor : IAsyncDisposable
 
     public Monitor(IWifiPlatform platform, StateStore store, IConnectivityProbe probe, ProviderRegistry providers,
         IEnumerable<IPortalAdapter> portalAdapters, TimeProvider? clock = null, TimeSpan? debounce = null,
-        TimeSpan? fallbackInterval = null)
+        TimeSpan? fallbackInterval = null, bool startImmediately = true)
     {
         this.platform = platform;
         this.store = store;
@@ -44,11 +46,30 @@ public sealed class Monitor : IAsyncDisposable
         this.debounce = debounce ?? TimeSpan.FromMilliseconds(650);
         adapters = portalAdapters.ToDictionary(a => a.Kind);
         status = new(null, InternetState.Unknown, Stage.Waiting, ResultCode.None, this.clock.GetUtcNow());
-        platform.Changed += Signal;
         worker = Task.Run(RunAsync);
         if (fallbackInterval is { } period)
+        {
             fallback = new Timer(_ => { if (store.ReadSettings().Automatic) Signal(); }, null, period, period);
+            warmup = new Timer(CheckStartup, null, Timeout.Infinite, Timeout.Infinite);
+        }
+        if (startImmediately) Start();
+    }
+
+    public void Start()
+    {
+        platform.Changed -= Signal;
+        platform.Changed += Signal;
+        warmup?.Change(2000, 2000);
         Signal();
+    }
+
+    private void CheckStartup(object? state)
+    {
+        // WLAN AutoConfig and the BSS cache may become available without a notification.
+        if (Interlocked.Increment(ref warmupChecks) >= 5)
+            warmup?.Change(Timeout.Infinite, Timeout.Infinite);
+        if (store.ReadSettings().Automatic && Current.Result is ResultCode.PermissionOrService or ResultCode.UnknownNetwork)
+            Signal();
     }
 
     public void Signal() => signals.Writer.TryWrite(true);
@@ -70,10 +91,12 @@ public sealed class Monitor : IAsyncDisposable
     {
         try
         {
+            var first = true;
             while (await signals.Reader.WaitToReadAsync(shutdown.Token))
             {
                 signals.Reader.TryRead(out _);
-                await Task.Delay(debounce, clock, shutdown.Token);
+                if (!first) await Task.Delay(debounce, clock, shutdown.Token);
+                first = false;
                 using var operation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
                 Request? request;
                 lock (gate)
@@ -235,8 +258,19 @@ public sealed class Monitor : IAsyncDisposable
     private async Task TryJoinAsync(StoreCatalog[] catalogs, LearnedAccessPoint[] learned,
         (string Provider, string Store)? requested, CancellationToken ct)
     {
+        if (catalogs.Length == 0 && requested is null)
+        {
+            Publish(null, InternetState.Unknown, Stage.Waiting, ResultCode.UnknownNetwork);
+            return;
+        }
         var visible = await platform.CachedAccessPointsAsync(ct);
         var match = providers.Match(visible, catalogs, learned, clock.GetUtcNow(), requested);
+        if (match is null && requested is null && platform is IPositionSource source &&
+            catalogs.Any(c => c.Expires > clock.GetUtcNow() && c.Stores.Any(s =>
+                s.Lat.HasValue && s.Lng.HasValue && s.Bssids.Length == 0 &&
+                visible.Any(v => v.Identity.SsidHex == s.SsidHex))) &&
+            await source.LocateAsync(ct) is { } fix)
+            match = providers.Nearest(visible, catalogs, learned, clock.GetUtcNow(), fix);
         if (match is null)
         {
             if (requested is null)
@@ -245,7 +279,6 @@ public sealed class Monitor : IAsyncDisposable
                 if (prompt is not null && prompt.Target.Bssid != promptedBssid)
                 {
                     promptedBssid = prompt.Target.Bssid;
-                    triedProvider = true;
                     StoreSelectionRequired?.Invoke(prompt);
                 }
             }
@@ -320,6 +353,7 @@ public sealed class Monitor : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         platform.Changed -= Signal;
+        if (warmup is not null) await warmup.DisposeAsync();
         if (fallback is not null) await fallback.DisposeAsync();
         await shutdown.CancelAsync();
         await worker;

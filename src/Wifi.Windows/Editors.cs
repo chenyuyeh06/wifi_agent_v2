@@ -329,7 +329,7 @@ internal sealed class StorePicker : Form
             var lng = pos.Coordinate.Point.Position.Longitude;
 
             rows = candidates
-                .Select(s => new StoreRow(s, s.Lat is { } sLat && s.Lng is { } sLng ? DistanceMeters(lat, lng, sLat, sLng) : null))
+                .Select(s => new StoreRow(s, s.Lat is { } sLat && s.Lng is { } sLng ? ProviderRegistry.DistanceMeters(lat, lng, sLat, sLng) : null))
                 .OrderBy(r => r.DistanceMeters ?? double.MaxValue)
                 .ThenBy(r => r.Store.Name)
                 .ToList();
@@ -344,17 +344,6 @@ internal sealed class StorePicker : Form
         {
             if (!IsDisposed) locationHint.Text = "暫時無法取得座標，目前依門市名稱排序。";
         }
-    }
-
-    private static double DistanceMeters(double lat1, double lng1, double lat2, double lng2)
-    {
-        const double R = 6371000.0;
-        var dLat = (lat2 - lat1) * Math.PI / 180.0;
-        var dLng = (lng2 - lng1) * Math.PI / 180.0;
-        var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
-                Math.Cos(lat1 * Math.PI / 180.0) * Math.Cos(lat2 * Math.PI / 180.0) *
-                Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
-        return R * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
     }
 
     private void FilterStores()
